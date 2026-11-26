@@ -18,6 +18,8 @@ namespace hm
         std::wstring clib;       // CommonLibSSE-NG root for names
         std::wstring cleanExe;   // unencrypted SkyrimSE.exe to compare against
         std::wstring mo2;        // MO2 instance folder
+        std::wstring game;       // game folder (pre-launch DLL check without MO2)
+        bool         checkDlls = false;
         std::wstring outDir;
         std::wstring allowlist;
         std::wstring diffOld, diffNew;

@@ -3,6 +3,7 @@
 #include "AddressLib.h"
 #include "Disasm.h"
 #include "PEImage.h"
+#include "SkseRules.h"
 #include "SteamStub.h"
 
 #include <winver.h>
@@ -13,91 +14,6 @@ namespace hm
     {
         constexpr const char* kUnattributed = "(unattributed)";
         constexpr size_t      kMaxPatchesPerModule = 5000;
-
-        // SKSE's plugin version export (AE-style plugins).
-#pragma pack(push, 4)
-        struct PluginVersionData
-        {
-            uint32_t dataVersion;
-            uint32_t pluginVersion;
-            char     name[256];
-            char     author[256];
-            char     supportEmail[252];
-            uint32_t versionIndependenceEx;
-            uint32_t versionIndependence;
-            uint32_t compatibleVersions[16];
-            uint32_t seVersionRequired;
-        };
-#pragma pack(pop)
-        static_assert(sizeof(PluginVersionData) == 848, "SKSE PluginVersionData layout");
-
-        uint32_t PackVersion(unsigned a, unsigned b, unsigned c, unsigned d)
-        {
-            return ((a & 0xFF) << 24) | ((b & 0xFF) << 16) | ((c & 0xFFF) << 4) | (d & 0xF);
-        }
-        std::string UnpackVersion(uint32_t v)
-        {
-            char buf[64];
-            snprintf(buf, sizeof(buf), "%u.%u.%u.%u", v >> 24, (v >> 16) & 0xFF, (v >> 4) & 0xFFF, v & 0xF);
-            return buf;
-        }
-
-        struct FileVer
-        {
-            unsigned    v[4]{};
-            bool        ok = false;
-            std::string text, product, company;
-        };
-
-        FileVer GetFileVer(const std::wstring& path)
-        {
-            FileVer fv;
-            DWORD h = 0;
-            DWORD sz = GetFileVersionInfoSizeW(path.c_str(), &h);
-            if (!sz) return fv;
-            std::vector<BYTE> b(sz);
-            if (!GetFileVersionInfoW(path.c_str(), 0, sz, b.data())) return fv;
-            VS_FIXEDFILEINFO* ffi = nullptr;
-            UINT len = 0;
-            if (VerQueryValueW(b.data(), L"\\", (LPVOID*)&ffi, &len) && ffi) {
-                fv.v[0] = HIWORD(ffi->dwFileVersionMS);
-                fv.v[1] = LOWORD(ffi->dwFileVersionMS);
-                fv.v[2] = HIWORD(ffi->dwFileVersionLS);
-                fv.v[3] = LOWORD(ffi->dwFileVersionLS);
-                fv.ok = true;
-                char buf[64];
-                snprintf(buf, sizeof(buf), "%u.%u.%u.%u", fv.v[0], fv.v[1], fv.v[2], fv.v[3]);
-                fv.text = buf;
-            }
-            struct LangCp
-            {
-                WORD lang, cp;
-            }* lc = nullptr;
-            if (VerQueryValueW(b.data(), L"\\VarFileInfo\\Translation", (LPVOID*)&lc, &len) && lc && len >= 4) {
-                auto query = [&](const wchar_t* key) -> std::string {
-                    wchar_t q[128];
-                    swprintf(q, 128, L"\\StringFileInfo\\%04x%04x\\%s", lc->lang, lc->cp, key);
-                    wchar_t* val = nullptr;
-                    UINT vl = 0;
-                    if (VerQueryValueW(b.data(), q, (LPVOID*)&val, &vl) && val && vl) return W2U(std::wstring(val, wcsnlen(val, vl)));
-                    return {};
-                };
-                fv.product = query(L"ProductName");
-                fv.company = query(L"CompanyName");
-                // Skyrim VR's numeric version field says 1.0.0.0; its FileVersion string has the real 1.4.15.0.
-                std::string sv = query(L"FileVersion");
-                unsigned a = 0, b = 0, c = 0, d = 0;
-                if ((!fv.ok || (fv.v[0] == 1 && fv.v[1] == 0 && fv.v[2] == 0 && fv.v[3] == 0)) &&
-                    sscanf(sv.c_str(), "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && (a || b || c || d)) {
-                    fv.v[0] = a, fv.v[1] = b, fv.v[2] = c, fv.v[3] = d;
-                    fv.ok = true;
-                    char buf[64];
-                    snprintf(buf, sizeof(buf), "%u.%u.%u.%u", a, b, c, d);
-                    fv.text = buf;
-                }
-            }
-            return fv;
-        }
 
         const wchar_t* kDefaultAllowlist =
             L"# HookMap allowlist\r\n"
@@ -207,6 +123,7 @@ namespace hm
             std::vector<PInfo> pinfo_;
             std::unordered_map<uint64_t, int> resolveCache_;
             uint32_t runtimePacked_ = 0;
+            uint32_t runtimeForSkse_ = 0;   // with store type (GOG = 1), as SKSE compares it
             std::string runtimeStr_;
             uint32_t skseCorePacked_ = 0;
             std::vector<uint8_t> gameDisk_;   // clean game exe image (empty without a baseline)
@@ -582,6 +499,7 @@ namespace hm
             }
             runtimePacked_ = PackVersion(fv.v[0], fv.v[1], fv.v[2], fv.v[3]);
             runtimeStr_ = fv.text;
+            runtimeForSkse_ = PackVersion(fv.v[0], fv.v[1], fv.v[2], IsGogExe(mods_[gameIdx_].e.physPath) ? 1 : 0);
             rep_.gameVersion = fv.text;
             bool ae = fv.v[0] > 1 || (fv.v[0] == 1 && fv.v[1] >= 6);
             wchar_t fname[128];
@@ -818,67 +736,27 @@ namespace hm
             if (!imported.count("SetUnhandledExceptionFilter") && dynApis.count("SetUnhandledExceptionFilter"))
                 r.exceptionApis.push_back("SetUnhandledExceptionFilter (looked up at runtime)");
 
-            // SKSE version data & compatibility
-            if (r.skseVersionExport) {
-                PluginVersionData vd{};
-                uint32_t rva = pe.ExportRva("SKSEPlugin_Version");
-                if (pe.Read(rva, vd) && vd.dataVersion >= 1) {
-                    vd.name[255] = vd.author[255] = 0;
-                    r.pluginName = vd.name;
-                    r.pluginAuthor = vd.author;
-                    r.pluginVersion = UnpackVersion(vd.pluginVersion);
-                    std::vector<std::string> how;
-                    bool independent = false;
-                    if (vd.versionIndependence & 1) how.push_back("Address Library (post-AE)"), independent = true;
-                    if (vd.versionIndependence & 2) how.push_back("signature scanning"), independent = true;
-                    if (vd.versionIndependence & 4) how.push_back("post-1.6.629 struct layouts");
-                    if (vd.versionIndependenceEx & 1) how.push_back("no game struct use");
-                    std::vector<std::string> listed;
-                    bool matches = false;
-                    for (auto cv : vd.compatibleVersions) {
-                        if (!cv) break;
-                        listed.push_back(UnpackVersion(cv));
-                        if (cv == runtimePacked_) matches = true;
-                    }
-                    std::string s;
-                    for (auto& h : how) s += (s.empty() ? "" : ", ") + h;
-                    if (independent) {
-                        r.compat = "version-independent via " + s;
-                        r.compatStatus = "ok";
-                    } else if (matches) {
-                        r.compat = "built for this exact runtime (" + runtimeStr_ + ")";
-                        r.compatStatus = "ok";
-                    } else {
-                        std::string l;
-                        for (auto& x : listed) l += (l.empty() ? "" : ", ") + x;
-                        r.compat = "declares " + (l.empty() ? std::string("no runtimes") : l) + " — running " + runtimeStr_;
-                        r.compatStatus = "bad";
-                    }
-                    if (vd.seVersionRequired && skseCorePacked_ && vd.seVersionRequired > skseCorePacked_) {
-                        r.compat += "; needs SKSE " + UnpackVersion(vd.seVersionRequired) + " but " +
-                                    UnpackVersion(skseCorePacked_) + " is loaded";
-                        r.compatStatus = "bad";
-                    }
-                } else {
-                    r.compat = "SKSEPlugin_Version export present but unreadable";
-                    r.compatStatus = "warn";
+            // SKSE version data & compatibility: the same rules SKSE itself applies before loading a plugin.
+            {
+                SkseDll d;
+                ReadSkseDll(pe, d);
+                if (d.versionRead) {
+                    r.pluginName = d.vd.name;
+                    r.pluginAuthor = d.vd.author;
+                    r.pluginVersion = UnpackVersion(d.vd.pluginVersion);
                 }
-            } else if (r.skseLoadExport && r.skseQueryExport) {
-                r.compat = "SE-era plugin (SKSEPlugin_Query only) — AE builds of SKSE normally refuse these";
-                r.compatStatus = (runtimePacked_ >= PackVersion(1, 6, 0, 0)) ? "bad" : "ok";
-            }
-
-            // SE runtime (1.5.x): SKSE calls SKSEPlugin_Query, and the plugin checks the game version there itself.
-            // SKSEPlugin_Version data is for AE's SKSE and doesn't apply.
-            if (runtimePacked_ && runtimePacked_ < PackVersion(1, 6, 0, 0) && (r.skseLoadExport || r.skseVersionExport)) {
-                if (r.skseQueryExport) {
-                    r.compat = "SE plugin interface (SKSEPlugin_Query) — the plugin checks the game version itself when SKSE "
-                               "loads it";
-                    r.compatStatus = "ok";
-                } else {
-                    r.compat = std::string("AE-only plugin (no SKSEPlugin_Query) — ") + (vr_ ? "SKSE VR" : "SE's SKSE") +
-                               " doesn't load these, so something else did";
-                    r.compatStatus = "warn";
+                if (runtimeForSkse_ && (r.skseLoadExport || r.skseVersionExport || r.skseQueryExport)) {
+                    SkseEnv env;
+                    env.runtime = runtimeForSkse_;
+                    env.skse = skseCorePacked_;
+                    env.vr = vr_;
+                    SkseVerdict v = JudgeSksePlugin(d, env);
+                    if (!v.status.empty()) {
+                        r.compat = v.text + (v.builtFor.empty() ? "" : " Built for: " + v.builtFor + ".");
+                        r.compatStatus = v.status;
+                        // It is in memory, so something loaded it anyway.
+                        if (v.status == "bad") r.compat += " (It is loaded now anyway; another DLL may have loaded it directly.)";
+                    }
                 }
             }
             // skse64_1_5_97.dll / skse64_1_6_1170.dll / sksevr_1_4_15.dll (not skse64_steam_loader.dll)
@@ -2415,11 +2293,8 @@ namespace hm
             for (auto& m : mods_)
                 if ((IStartsWith(m.e.name, L"skse64_") || IStartsWith(m.e.name, L"sksevr_")) && m.e.name.size() > 7 &&
                     iswdigit(m.e.name[7])) {
-                    FileVer fv = GetFileVer(m.e.physPath);
                     // SKSE stamps its DLL as 0.major.minor.beta (2.2.6 -> 0.2.2.6); plugins request 2.2.x.
-                    if (fv.ok)
-                        skseCorePacked_ = fv.v[0] == 0 ? PackVersion(fv.v[1], fv.v[2], fv.v[3], 0)
-                                                       : PackVersion(fv.v[0], fv.v[1], fv.v[2], fv.v[3]);
+                    if (uint32_t sv = SkseCoreVersion(m.e.physPath)) skseCorePacked_ = sv;
                 }
 
             printf("Analyzing DLLs...\n");

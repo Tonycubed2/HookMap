@@ -2,6 +2,8 @@
 
 A standalone tool that scans a running Skyrim SE (1.5.97), AE (1.6.x) or VR (1.4.15) and shows which SKSE DLLs hook what, and where they collide: overwritten hooks, shared hooks, crash-handler stacking, version mismatches and overlay hooks. It produces a ranked HTML report, a JSON export, and can diff two scans.
 
+With the game closed, it checks instead whether SKSE will load each of your plugin DLLs, so you can catch outdated DLLs before launching.
+
 HookMap only **reads** the game's memory. It is not an SKSE plugin and installs nothing into the game.
 
 Download: Nexus Mods (link coming soon)
@@ -11,6 +13,18 @@ Download: Nexus Mods (link coming soon)
 1. Start Skyrim and load a save.
 2. Run `HookMap.exe`. It asks whether to make the report shareable (removes your user name, PC name and folder paths).
 3. The report opens in your browser. Start with **Conflicts, ranked**.
+
+### SKSE plugin check (game not running)
+
+Run `HookMap.exe` while Skyrim is closed (or run `HookMap.exe --check-dlls`). HookMap finds your MO2 instance and active profile, works out which copy of every `Data\SKSE\Plugins` DLL the game would see, and applies SKSE's own load rules to each one:
+
+- version data present and valid (an SE 1.5.97-only DLL on AE, an AE-only DLL on SE)
+- the Address Library file for your game version is installed
+- the Skyrim 1.7 Address Library rule: SKSE 2.3.1 refuses Address Library DLLs built before 26 May 2025 without the new-format flag ("must be recompiled for new address library")
+- the post-1.6.629 layout flag, the game versions the DLL lists, and the SKSE version it needs
+- SKSE itself is installed for your exact game version (Steam or GOG)
+
+It also shows which mods ship the same DLL and which copy wins. Without MO2 it checks the game's Data folder; use `--game "<Skyrim folder>"` or `--mo2 "<MO2 folder>"` if detection picks the wrong one.
 
 Compare two scans:
 
@@ -49,7 +63,7 @@ DLLs that patch heavily by design (SKSE, Engine Fixes, overlays…). Findings th
 - An "overwrote" or "overlap" verdict needs site-specific evidence: the earlier hook's trampoline, holding that site's original bytes and jumping back to it, stored by that DLL but no longer reached. A DLL that merely holds the original function's address is listed as a reference, never as a victim.
 - Decodes the instructions each code patch touches, as they are in the file and as they are now (Zydis), and shows each patch's address, length and destination.
 - Labels every finding by kind: overwritten hook, overlapping patches, chained hook, nearby patches (compatibility unverified), same function, and so on. Nearby patches and exception-API imports are informational, not conflicts.
-- Reads each SKSE plugin's version data, the PE headers (Rich header, imports, debug info) and `skse64.log`.
+- Reads each SKSE plugin's version data and judges it with the same rules SKSE 2.3.1 uses, the PE headers (Rich header, imports, debug info) and `skse64.log`.
 - Names locations via Address Library IDs (SE `.bin`, AE `.bin` or VR `.csv`, matching the running game) and, if `CommonLibSSEPath_NG` is set, names harvested from CommonLibSSE-NG sources.
 
 ## Building

@@ -1,0 +1,9 @@
+New: SKSE plugin check. Run HookMap while Skyrim is closed and it checks whether SKSE will load each of your plugin DLLs, before you launch.
+It finds your MO2 instance and active profile and checks the copy of each Data\SKSE\Plugins DLL the game will actually see (game Data folder, enabled mods in priority order, Overwrite).
+Uses SKSE's own load rules (SKSE 2.3.1 source): version data, Address Library file installed for your game version, the Skyrim 1.7 rule that refuses Address Library DLLs built before 26 May 2025 without the new-format flag ("must be recompiled for new address library"), the post-1.6.629 flag, listed game versions, and required SKSE version.
+Catches SE 1.5.97 DLLs on AE, AE-only DLLs on SE, 32-bit DLLs, and DLLs that SKSE 2.3.0 on 1.7.99 loads but that read the new Address Library format wrong.
+Checks that SKSE itself is installed for your exact game version, Steam or GOG.
+Shows which mods ship the same DLL and which copy wins.
+Report: HookMap_DllCheck_<date>.html with won't load / to check / will load counts, the reason for each DLL, what it was built for and its build date.
+Run HookMap.exe --check-dlls to do the check even while the game is running. New options --game and --mo2 if detection picks the wrong folder.
+The running-game scan now uses the same SKSE rules for its version column, including GOG builds.

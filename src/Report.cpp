@@ -824,6 +824,102 @@ td.len{font-family:var(--mono);font-size:12.5px;white-space:nowrap}
         return h;
     }
 
+    // ================================================================ Pre-launch DLL check
+
+    void SanitizeDllCheck(DllCheckReport& r, const std::vector<std::pair<std::wstring, std::wstring>>& repl)
+    {
+        r.shared = true;
+        for (auto* s : { &r.gameDir, &r.mo2, &r.addrLib, &r.skse }) ReplaceI(*s, repl);
+        ReplaceI(r.problems, repl);
+        ReplaceI(r.notes, repl);
+        for (auto& d : r.dlls)
+            for (auto* s : { &d.path, &d.text, &d.source }) ReplaceI(*s, repl);
+    }
+
+    std::string DllCheckHtml(const DllCheckReport& r)
+    {
+        std::string h = Head("HookMap SKSE plugin check — " + r.generated);
+        int bad = 0, warn = 0, ok = 0, helpers = 0;
+        for (auto& d : r.dlls) {
+            if (d.status == "bad") ++bad;
+            else if (d.status == "warn") ++warn;
+            else if (d.status == "ok") ++ok;
+            else ++helpers;
+        }
+        h += "<h1>HookMap — SKSE plugin check</h1><div class=sub>Will SKSE load each plugin DLL? Checked before launch · " + E(r.generated) +
+             (r.shared ? " · shareable copy (personal paths removed)" : "") + "</div>";
+        h += "<dl class=meta>";
+        auto meta = [&](const char* k, const std::string& v) {
+            if (!v.empty()) h += "<dt>" + std::string(k) + "</dt><dd>" + E(v) + "</dd>";
+        };
+        meta("Game", r.game);
+        meta("Game folder", r.gameDir);
+        meta("SKSE", r.skse);
+        meta("Address Library", r.addrLib);
+        meta("MO2", r.mo2);
+        meta("MO2 profile", r.profile);
+        meta("Tool", r.tool + " " + r.toolVersion);
+        h += "</dl>";
+
+        for (auto& p : r.problems)
+            h += "<div class=\"cf hi\"><span class=\"chip hi\">Setup problem</span> <span class=t>" + E(p) + "</span></div>";
+
+        h += "<div class=stats>";
+        auto stat = [&](const char* cls, int n, const char* label) {
+            h += std::string("<div class=\"stat ") + cls + "\"><b>" + std::to_string(n) + "</b><span>" + label + "</span></div>";
+        };
+        stat("hi", bad, "won't load");
+        stat("med", warn, "to check");
+        stat("", ok, "will load");
+        stat("", helpers, "helper DLLs (not plugins)");
+        h += "</div>";
+
+        h += "<div class=bar><input id=q type=search placeholder=\"Filter — a DLL or mod name…\" aria-label=Filter></div>";
+
+        auto row = [&](const DllCheckRec& d) {
+            std::string chip = d.status == "bad"    ? "<span class=\"chip hi\">won't load</span>"
+                               : d.status == "warn" ? "<span class=\"chip med\">check</span>"
+                               : d.status == "ok"   ? "<span class=\"chip ok\">will load</span>"
+                                                    : "<span class=\"chip info\">helper</span>";
+            std::string from = E(d.source);
+            if (!d.hiddenCopies.empty()) {
+                std::string hc;
+                for (auto& x : d.hiddenCopies) hc += (hc.empty() ? "" : ", ") + x;
+                from += "<br><span class=mute>hides: " + E(hc) + "</span>";
+            }
+            std::string plugin = E(d.pluginName);
+            if (!d.pluginVersion.empty()) plugin += " <span class=mute>" + E(d.pluginVersion) + "</span>";
+            if (!d.author.empty()) plugin += "<br><span class=mute>" + E(d.author) + "</span>";
+            return std::string("<tr class=\"f") + (d.status == "bad" ? " bad" : "") + "\"><td>" + chip + "</td><td class=name>" + E(d.dll) +
+                   "</td><td>" + from + "</td><td>" + E(d.text) + "</td><td>" + E(d.builtFor) + "</td><td class=mono>" + E(d.linked) +
+                   "</td><td>" + plugin + "</td></tr>";
+        };
+        const char* thead = "<thead><tr><th>Status</th><th>DLL</th><th>From</th><th>Why</th><th>Built for</th><th>Linked (UTC)</th>"
+                            "<th>Plugin</th></tr></thead>";
+
+        h += "<h2>Plugin DLLs</h2>";
+        std::string rows;
+        for (auto& d : r.dlls)
+            if (!d.status.empty()) rows += row(d);
+        if (rows.empty()) h += "<div class=empty>No SKSE plugin DLLs found.</div>";
+        else h += std::string("<div class=tw><table>") + thead + "<tbody>" + rows + "</tbody></table></div>";
+
+        if (helpers) {
+            std::string hrows;
+            for (auto& d : r.dlls)
+                if (d.status.empty()) hrows += row(d);
+            h += "<details class=grp><summary><span class=name>Helper DLLs</span><span class=mute>" + std::to_string(helpers) +
+                 " DLL(s) in SKSE\\Plugins without SKSE exports; SKSE skips them and the plugins that need them load them</span></summary>"
+                 "<div class=tw><table>" + thead + "<tbody>" + hrows + "</tbody></table></div></details>";
+        }
+
+        h += "<h2 id=info>Notes</h2><ul class=notes>";
+        for (auto& n : r.notes) h += "<li>" + E(n) + "</li>";
+        h += "</ul>";
+        h += Foot();
+        return h;
+    }
+
     // ================================================================ Diff
 
     std::string DiffHtml(const Report& a, const Report& b, const std::string& an, const std::string& bn)

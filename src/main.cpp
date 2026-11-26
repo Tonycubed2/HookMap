@@ -1,5 +1,6 @@
 #include "Analyzer.h"
 #include "Common.h"
+#include "DllCheck.h"
 #include "Health.h"
 #include "Process.h"
 #include "Report.h"
@@ -15,7 +16,10 @@ namespace
         "\n"
         "Usage:\n"
         "  HookMap.exe [options]                     scan the running SkyrimSE.exe or SkyrimVR.exe\n"
+        "  HookMap.exe --check-dlls                  check whether SKSE will load every plugin DLL (no game needed)\n"
         "  HookMap.exe --diff OLD.json NEW.json      compare two earlier scans\n"
+        "\n"
+        "When Skyrim isn't running, HookMap does the plugin DLL check automatically.\n"
         "\n"
         "Options:\n"
         "  --pid N            scan this process id instead of finding the game\n"
@@ -26,6 +30,7 @@ namespace
         "  --clean-exe FILE   unencrypted copy of the running game exe to compare against\n"
         "                     (only needed if HookMap can't decrypt the Steam exe itself)\n"
         "  --mo2 DIR          MO2 instance folder (normally detected automatically)\n"
+        "  --game DIR         Skyrim folder, for the DLL check without MO2 (normally detected automatically)\n"
         "  --allowlist FILE   allowlist file (default: allowlist.txt next to HookMap.exe)\n"
         "  --out DIR          where to write the reports (default: next to HookMap.exe)\n"
         "  --share            make a shareable report (user name, PC name and personal folders removed)\n"
@@ -140,6 +145,40 @@ namespace
         return 0;
     }
 
+    bool AskShare(const Options& o)
+    {
+        bool share = o.share;
+        if (!o.share && !o.noShare && StdinIsConsole()) {
+            printf("Make this report shareable? It removes your Windows user name, PC name and folder paths,\n"
+                   "so it's safe to post or send to a mod author. [y/N] ");
+            char line[16]{};
+            if (fgets(line, sizeof(line), stdin)) share = (line[0] == 'y' || line[0] == 'Y');
+            printf(share ? "OK, personal info will be removed.\n\n" : "OK, full report for your own use.\n\n");
+        }
+        return share;
+    }
+
+    int RunCheck(const Options& o)
+    {
+        bool share = AskShare(o);
+        printf("HookMap %s — SKSE plugin check\n", kToolVersion);
+        DllCheckReport rep;
+        std::vector<std::pair<std::wstring, std::wstring>> repl;
+        bool found = RunDllCheck(o, rep, repl);
+        if (!found) {
+            for (auto& p : rep.problems) printf("\n%s\n", p.c_str());
+            return 1;
+        }
+        if (share) SanitizeDllCheck(rep, repl);
+        PrintDllCheck(rep);
+        std::wstring path = OutDir(o) + L"\\HookMap_DllCheck_" + U2W(NowFileStamp()) + (share ? L"_share" : L"") + L".html";
+        bool ok = WriteFileText(path, DllCheckHtml(rep));
+        if (ok) printf("\nReport: %s\n", W2U(path).c_str());
+        else printf("\nCould not write %s\n", W2U(path).c_str());
+        if (ok && !o.noOpen) OpenFile(path);
+        return ok ? 0 : 3;
+    }
+
     int RunScan(const Options& o)
     {
         DWORD pid = o.pid;
@@ -156,9 +195,9 @@ namespace
                 Sleep(20000);
             }
             if (found.empty()) {
-                printf("Skyrim (SkyrimSE.exe or SkyrimVR.exe) is not running. Start the game (ideally load a save), then run HookMap again,\n"
-                       "or use --wait to have HookMap wait for it.\n");
-                return 1;
+                printf("Skyrim isn't running, so HookMap is checking whether SKSE will load your plugin DLLs.\n"
+                       "To map hooks instead, start Skyrim, load a save, and run HookMap again.\n\n");
+                return RunCheck(o);
             }
             if (found.size() > 1) printf("Several Skyrim processes found; scanning %s, PID %lu.\n", W2U(found.front().exe).c_str(), found.front().pid);
             pid = found.front().pid;
@@ -183,14 +222,7 @@ namespace
             return 1;
         }
 
-        bool share = o.share;
-        if (!o.share && !o.noShare && StdinIsConsole()) {
-            printf("Make this report shareable? It removes your Windows user name, PC name and folder paths,\n"
-                   "so it's safe to post or send to a mod author. [y/N] ");
-            char line[16]{};
-            if (fgets(line, sizeof(line), stdin)) share = (line[0] == 'y' || line[0] == 'Y');
-            printf(share ? "OK, personal info will be removed.\n\n" : "OK, full report for your own use.\n\n");
-        }
+        bool share = AskShare(o);
 
         printf("HookMap %s — scanning PID %lu\n", kToolVersion, pid);
         Report rep;
@@ -245,6 +277,8 @@ int wmain(int argc, wchar_t** argv)
         else if (a == L"--addrlib") next(o.addrlib), o.rawArgs.push_back(o.addrlib);
         else if (a == L"--clib") next(o.clib), o.rawArgs.push_back(o.clib);
         else if (a == L"--mo2") next(o.mo2), o.rawArgs.push_back(o.mo2);
+        else if (a == L"--game") next(o.game), o.rawArgs.push_back(o.game);
+        else if (a == L"--check-dlls") o.checkDlls = true;
         else if (a == L"--clean-exe") next(o.cleanExe), o.rawArgs.push_back(o.cleanExe);
         else if (a == L"--out") next(o.outDir), o.rawArgs.push_back(o.outDir);
         else if (a == L"--allowlist") next(o.allowlist), o.rawArgs.push_back(o.allowlist);
@@ -260,7 +294,10 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
-    int rc = !render.empty() ? RunRender(render, o) : (o.diffOld.empty() ? RunScan(o) : RunDiff(o));
+    int rc = !render.empty()       ? RunRender(render, o)
+             : !o.diffOld.empty()  ? RunDiff(o)
+             : o.checkDlls         ? RunCheck(o)
+                                   : RunScan(o);
     Pause(o);
     return rc;
 }

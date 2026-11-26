@@ -112,6 +112,28 @@ namespace hm
         HealthRec                health;
     };
 
+    // Pre-launch check: will SKSE load each plugin DLL? (Game not running; reads the files MO2 or the game folder provides.)
+    struct DllCheckRec
+    {
+        std::string dll, source, path;
+        std::string status;     // ok / warn / bad / "" (not an SKSE plugin)
+        std::string text;       // why
+        std::string builtFor, linked, pluginName, pluginVersion, author;
+        std::vector<std::string> hiddenCopies;  // other mods that also ship this DLL and lose the conflict
+    };
+
+    struct DllCheckReport
+    {
+        std::string tool = kToolName, toolVersion = kToolVersion;
+        std::string generated, game, gameDir, skse, addrLib, mo2, profile;
+        bool        shared = false;
+        std::vector<std::string> problems;   // setup-level problems (missing SKSE, missing Address Library...)
+        std::vector<std::string> notes;
+        std::vector<DllCheckRec> dlls;
+    };
+    std::string DllCheckHtml(const DllCheckReport& r);
+    void SanitizeDllCheck(DllCheckReport& r, const std::vector<std::pair<std::wstring, std::wstring>>& replacements);
+
     // Output
     std::string ToJson(const Report& r);
     bool FromJson(const std::string& text, Report& r, std::string& err);

@@ -9,9 +9,13 @@ HookMap_*.html
 HookMap_*.json
 HookMap_Diff_*.html
 
-# release zips
+# release zips (the Nexus upload zip in dist/ is committed)
 *.zip
+!dist/*.zip
 
 # local build helper and its log
 claude-build.cmd
 claude-build.log
+
+# local build helper steps
+buildhelper.cmd

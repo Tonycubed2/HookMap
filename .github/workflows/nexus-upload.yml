@@ -1,0 +1,86 @@
+name: Upload to Nexus Mods
+
+# Nothing is built here. The zip is the one Tony built on his PC (C:\dllmaker\HookMap), committed as
+# dist/HookMap-<version>.zip together with dist/HookMap-<version>-changelog.txt (one changelog line per line).
+# Runs when a version tag (v1.5.0) is pushed, or by hand: Actions tab -> "Upload to Nexus Mods" -> Run workflow.
+# It checks the zip, then uploads it to Nexus as a new version of the main file, with the changelog.
+#
+# Needs, in the "nexus" environment (Settings -> Environments -> nexus):
+#   secret   NEXUSMODS_API_KEY  - personal API key from nexusmods.com/settings/api-keys
+#   variable NEXUSMODS_FILE_ID  - "File ID" of the main file (Files tab -> Advanced -> API)
+#   variable NEXUSMODS_MOD_ID   - "Unique Mod ID" (same dialog)
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (e.g. 1.5.0): uploads dist/HookMap-<version>.zip"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    environment: nexus
+    steps:
+      - name: Version
+        id: v
+        env:
+          INPUT: ${{ inputs.version }}
+          REF: ${{ github.ref_name }}
+        run: |
+          v="${INPUT:-${REF#v}}"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version $v"
+
+      - name: Check settings
+        env:
+          HAS_KEY: ${{ secrets.NEXUSMODS_API_KEY != '' }}
+          FILE_ID: ${{ vars.NEXUSMODS_FILE_ID }}
+          MOD_ID: ${{ vars.NEXUSMODS_MOD_ID }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then echo "::error::Secret NEXUSMODS_API_KEY is missing in the nexus environment"; exit 1; fi
+          if [ -z "$FILE_ID" ]; then echo "::error::Variable NEXUSMODS_FILE_ID is missing in the nexus environment"; exit 1; fi
+          if [ -z "$MOD_ID" ]; then echo "::error::Variable NEXUSMODS_MOD_ID is missing in the nexus environment"; exit 1; fi
+
+      - uses: actions/checkout@v4
+
+      - name: Make sure the zip is there and complete
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          zip="dist/HookMap-$VERSION.zip"
+          if [ ! -f "$zip" ]; then echo "::error::$zip is not in the repository"; exit 1; fi
+          unzip -l "$zip"
+          for f in HookMap/HookMap.exe HookMap/allowlist.txt HookMap/LICENSE.txt HookMap/THIRD-PARTY-NOTICES.txt HookMap/ReadMe.txt; do
+            if ! unzip -l "$zip" "$f" > /dev/null; then echo "::error::MISSING $f in $zip - not uploading"; exit 1; fi
+          done
+          cp "$zip" HookMap.zip
+
+      - name: Read changelog
+        id: log
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          f="dist/HookMap-$VERSION-changelog.txt"
+          {
+            echo "text<<CHANGELOG_EOF"
+            if [ -f "$f" ]; then cat "$f"; fi
+            echo "CHANGELOG_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload to Nexus Mods
+        uses: Nexus-Mods/upload-action@main
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ vars.NEXUSMODS_FILE_ID }}
+          mod_id: ${{ vars.NEXUSMODS_MOD_ID }}
+          filename: HookMap.zip
+          display_name: HookMap
+          version: ${{ steps.v.outputs.version }}
+          changelog: ${{ steps.log.outputs.text }}
+          update_mod_version: true
