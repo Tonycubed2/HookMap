@@ -1,6 +1,7 @@
 #include "Analyzer.h"
 
 #include "AddressLib.h"
+#include "Bridge.h"
 #include "Disasm.h"
 #include "PEImage.h"
 #include "SkseRules.h"
@@ -129,6 +130,13 @@ namespace hm
             std::vector<uint8_t> gameDisk_;   // clean game exe image (empty without a baseline)
             std::string gameName_ = "SkyrimSE.exe";
             bool vr_ = false;
+
+            // SKSE-Bridge (legacy plugin host): loaded in this process?
+            bool         bridgeLoaded_ = false;
+            BridgeConfig bridgeCfg_;
+            BridgeLog    bridgeLog_;
+            void         DetectBridge();
+            bool         IsBridgeHosted(const Mod& m) const;
 
             // ---- helpers
             int ModAt(uint64_t a) const;
@@ -751,7 +759,13 @@ namespace hm
                     env.skse = skseCorePacked_;
                     env.vr = vr_;
                     SkseVerdict v = JudgeSksePlugin(d, env);
-                    if (!v.status.empty()) {
+                    if (bridgeLoaded_ && IsBridgeHosted(m)) {
+                        // SKSE never sees it: SKSE-Bridge loaded it from the Legacy folder and translates its IDs.
+                        const BridgeHosted* h = bridgeLog_.Find(m.e.name);
+                        r.compat = BridgeHostedText(h, v.status, v.text, false) +
+                                   (v.builtFor.empty() ? "" : " Built for: " + v.builtFor + ".");
+                        r.compatStatus = BridgeHostedStatus(h);
+                    } else if (!v.status.empty()) {
                         r.compat = v.text + (v.builtFor.empty() ? "" : " Built for: " + v.builtFor + ".");
                         r.compatStatus = v.status;
                         // It is in memory, so something loaded it anyway.
@@ -1864,6 +1878,50 @@ namespace hm
             }
         }
 
+        void Engine::DetectBridge()
+        {
+            const Mod* bridge = nullptr;
+            for (auto& m : mods_)
+                if (IEquals(m.e.name, kBridgeDll)) bridge = &m;
+            if (!bridge) return;
+            bridgeLoaded_ = true;
+            // LegacyHost.ini sits next to SKSE-Bridge.dll (under MO2: in the same mod); fall back to the game's Data folder.
+            std::wstring ini = DirOf(bridge->e.physPath) + L"\\" + kBridgeIni;
+            if (!FileExists(ini) && !gameDir_.empty()) ini = gameDir_ + L"\\Data\\SKSE\\Plugins\\" + kBridgeIni;
+            bridgeCfg_ = ReadBridgeConfig(ini);
+            bridgeLog_ = ReadBridgeLog(BridgeLogPath());
+            // SKSE-Bridge recreates its log on every launch; one older than this game session is from another run.
+            if (bridgeLog_.found)
+                if (auto ct = proc_.CreationTime(); ct && CompareFileTime(&bridgeLog_.written, &*ct) < 0) {
+                    rep_.notes.push_back("SKSE-Bridge.log is older than the running game, so its load results were not used.");
+                    std::wstring p = bridgeLog_.path;
+                    bridgeLog_ = BridgeLog{};
+                    bridgeLog_.path = p;
+                }
+        }
+
+        bool Engine::IsBridgeHosted(const Mod& m) const
+        {
+            if (IEquals(m.e.name, kBridgeDll)) return false;
+            std::wstring sub = bridgeCfg_.SubDirUnderData();
+            if (!bridgeCfg_.found) sub = L"SKSE\\Plugins\\Legacy";
+            if (!sub.empty()) {
+                // <anything>\SKSE\Plugins\Legacy\<dll>: the game's Data folder, an MO2 mod folder or Overwrite
+                std::wstring tail = L"\\" + Lower(sub);
+                for (auto* p : { &m.e.path, &m.e.physPath }) {
+                    std::wstring dir = Lower(DirOf(*p));
+                    if (dir.size() >= tail.size() && dir.compare(dir.size() - tail.size(), tail.size(), tail) == 0) return true;
+                }
+            } else {
+                std::wstring dir = bridgeCfg_.legacyDir;
+                std::replace(dir.begin(), dir.end(), L'/', L'\\');
+                while (!dir.empty() && dir.back() == L'\\') dir.pop_back();
+                for (auto* p : { &m.e.path, &m.e.physPath })
+                    if (IEquals(DirOf(*p), dir)) return true;
+            }
+            return false;
+        }
+
         void Engine::ReadSkseLog()
         {
             std::wstring docs = DocumentsDir();
@@ -2186,15 +2244,58 @@ namespace hm
             }
 
             // 6. compatibility
+            auto r_hosted = [](const Mod& m) { return m.rec.compat.rfind("Hosted by SKSE-Bridge", 0) == 0; };
             for (auto& m : mods_) {
                 if (m.rec.compatStatus != "bad") continue;
                 ConflictRec c;
                 c.severity = kHigh;
                 c.category = "compat";
-                c.title = W2U(m.e.name) + ": built for a different game/SKSE version";
+                c.title = r_hosted(m) ? W2U(m.e.name) + ": SKSE-Bridge loaded it, but it didn't start properly"
+                                      : W2U(m.e.name) + ": built for a different game/SKSE version";
                 c.detail = m.rec.compat;
                 c.modules = { W2U(m.e.name) };
                 c.key = "compat|" + W2U(m.e.name);
+                out.push_back(std::move(c));
+            }
+
+            // 6b. SKSE-Bridge: what it hosted (and what it skipped) this session
+            if (bridgeLoaded_) {
+                ConflictRec c;
+                c.severity = kInfo;
+                c.category = "bridge";
+                std::vector<std::string> hosted;
+                std::string list;
+                int failed = 0, warned = 0;
+                for (auto& low : bridgeLog_.order) {
+                    const BridgeHosted& h = bridgeLog_.hosted.at(low);
+                    hosted.push_back(h.file);
+                    list += "\n• " + h.file + ": " + h.Summary();
+                    if (h.status == "bad") ++failed;
+                    else if (h.status == "warn") ++warned;
+                }
+                if (!bridgeLog_.found) {
+                    c.title = "SKSE-Bridge is loaded, but SKSE-Bridge.log wasn't found";
+                    c.detail = "Looked for " + W2U(bridgeLog_.path) + ". DLLs in the Legacy folder are marked as hosted by "
+                               "SKSE-Bridge, without its load results.";
+                } else if (hosted.empty()) {
+                    c.title = "SKSE-Bridge is loaded and hosts no legacy DLLs";
+                    c.detail = "SKSE-Bridge.log (" + W2U(bridgeLog_.path) + ") lists no DLL from the Legacy folder" +
+                               (bridgeLog_.dryRun ? " (dry_run=1 in LegacyHost.ini: it only inspects, loads nothing)." : ".");
+                } else {
+                    c.title = "SKSE-Bridge hosts " + std::to_string(hosted.size()) + " legacy DLL(s)" +
+                              (failed ? ", " + std::to_string(failed) + " didn't load" : "") +
+                              (warned ? ", " + std::to_string(warned) + " with warnings" : "");
+                    c.detail = "SKSE itself skips these: SKSE-Bridge " + (bridgeLog_.version.empty() ? std::string() : bridgeLog_.version + " ") +
+                               "loads them from the Legacy folder and translates their Address Library IDs to this game version. "
+                               "From SKSE-Bridge.log (" + W2U(bridgeLog_.path) + "):" + list;
+                    if (bridgeLog_.dryRun) c.detail += "\nLegacyHost.ini has dry_run=1: SKSE-Bridge inspects these DLLs and loads none of them.";
+                    if (!bridgeLog_.preflight.empty() && bridgeLog_.preflight != "ok")
+                        c.detail += "\nSKSE-Bridge preflight " + bridgeLog_.preflight + " (no ID translation this session).";
+                    if (failed) c.severity = kMedium;
+                    else if (warned) c.severity = kLow;
+                }
+                c.modules = { W2U(kBridgeDll) };
+                c.key = "bridge|" + std::to_string(hosted.size());
                 out.push_back(std::move(c));
             }
 
@@ -2296,6 +2397,8 @@ namespace hm
                     // SKSE stamps its DLL as 0.major.minor.beta (2.2.6 -> 0.2.2.6); plugins request 2.2.x.
                     if (uint32_t sv = SkseCoreVersion(m.e.physPath)) skseCorePacked_ = sv;
                 }
+
+            DetectBridge();
 
             printf("Analyzing DLLs...\n");
             for (auto& m : mods_) {

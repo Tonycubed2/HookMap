@@ -1,5 +1,6 @@
 #include "DllCheck.h"
 
+#include "Bridge.h"
 #include "PEImage.h"
 #include "Process.h"
 #include "SkseRules.h"
@@ -224,9 +225,10 @@ namespace hm
             std::vector<std::string> hidden;  // sources this copy wins over
         };
 
-        void AddLayer(std::map<std::wstring, VFile>& files, const std::wstring& root, const std::string& source)
+        void AddLayer(std::map<std::wstring, VFile>& files, const std::wstring& root, const std::string& source,
+            const std::wstring& sub = L"SKSE\\Plugins")
         {
-            std::wstring dir = root + L"\\SKSE\\Plugins";
+            std::wstring dir = sub.empty() ? root : root + L"\\" + sub;
             if (!DirExists(dir)) return;
             std::error_code ec;
             for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
@@ -320,6 +322,94 @@ namespace hm
             return rec;
         }
 
+        // ------------------------------------------------------------ SKSE-Bridge (legacy plugin host)
+        // SKSE doesn't scan sub-folders of SKSE\Plugins. SKSE-Bridge.dll (an ordinary SKSE plugin) loads every DLL in
+        // Data\SKSE\Plugins\Legacy\ itself (LegacyHost.ini [General] legacy_dir / plugins / dry_run) and translates its
+        // Address Library IDs, so DLLs that SKSE refuses on 1.7 can still run.
+        void CheckBridge(const std::vector<std::pair<std::wstring, std::string>>& layers, const std::map<std::wstring, VFile>& files,
+            const SkseEnv& env, DllCheckReport& r)
+        {
+            std::wstring ini;
+            for (auto& [root, source] : layers)
+                if (FileExists(root + L"\\SKSE\\Plugins\\" + kBridgeIni)) ini = root + L"\\SKSE\\Plugins\\" + kBridgeIni;
+            BridgeConfig cfg = ReadBridgeConfig(ini);
+            std::wstring sub = cfg.found ? cfg.SubDirUnderData() : L"SKSE\\Plugins\\Legacy";
+
+            std::map<std::wstring, VFile> legacy;
+            if (!sub.empty())
+                for (auto& [root, source] : layers) AddLayer(legacy, root, source, sub);
+            else {
+                // absolute, or relative to the game folder but outside Data (SKSE-Bridge's absolute() in main.cpp)
+                std::wstring dir = cfg.legacyDir;
+                std::replace(dir.begin(), dir.end(), L'/', L'\\');
+                bool isAbs = dir.size() > 1 && (dir[1] == L':' || (dir[0] == L'\\' && dir[1] == L'\\'));
+                if (!isAbs && !layers.empty()) dir = DirOf(layers.front().first) + L"\\" + dir;
+                AddLayer(legacy, NormPath(dir), "legacy_dir", L"");
+            }
+
+            const bool present = files.count(Lower(kBridgeDll)) != 0;
+            std::string bridgeStatus;
+            for (auto& d : r.dlls)
+                if (IEquals(U2W(d.dll), kBridgeDll)) bridgeStatus = d.status;
+            const bool bridgeOk = present && bridgeStatus == "ok";
+
+            BridgeLog lastLog = present ? ReadBridgeLog(BridgeLogPath()) : BridgeLog{};
+            if (present) {
+                std::string n = "SKSE-Bridge is installed: it loads the DLLs in " + (sub.empty() ? W2U(cfg.legacyDir) : W2U(sub)) +
+                                " itself (SKSE doesn't scan that folder) and translates their Address Library IDs. Those DLLs are listed "
+                                "as \"Legacy\\<name>\".";
+                if (lastLog.found) n += " Their load results are from SKSE-Bridge.log of the last run (" + FileTimeToLocalString(lastLog.written) + ").";
+                else n += " SKSE-Bridge.log wasn't found (" + W2U(lastLog.path) + "), so there are no load results yet.";
+                if (!cfg.found) n += " LegacyHost.ini wasn't found; SKSE-Bridge's defaults are assumed.";
+                r.notes.push_back(n);
+            }
+
+            const std::wstring folder = sub.empty() ? FileNameOf(NormPath(cfg.legacyDir)) : FileNameOf(sub);
+            for (auto& [low, f] : legacy) {
+                if (low.size() < 4 || low.compare(low.size() - 4, 4, L".dll") != 0) continue;
+                std::wstring name = FileNameOf(f.path);
+                DllCheckRec rec = CheckOne(name, f, env);
+                const std::string skseStatus = rec.status, skseText = rec.text;
+                rec.dll = W2U(folder + L"\\" + name);
+                rec.source += " (" + W2U(folder) + " folder)";
+                if (skseStatus.empty()) {
+                    rec.text = "No SKSE exports, so SKSE-Bridge doesn't host it (\"no SKSEPlugin_Load export\"). A hosted plugin may load it itself.";
+                } else if (!present) {
+                    rec.status = "bad";
+                    rec.text = "Nothing loads it: SKSE doesn't scan the " + W2U(folder) + " folder, only SKSE-Bridge loads DLLs from there, and "
+                               "SKSE-Bridge.dll isn't installed. Install SKSE-Bridge, or move the DLL up into SKSE\\Plugins.";
+                } else if (!bridgeOk) {
+                    rec.status = "bad";
+                    rec.text = "SKSE-Bridge would host it, but SKSE won't load SKSE-Bridge.dll itself (see its row), so nothing loads it.";
+                } else if (!cfg.Includes(name)) {
+                    rec.status = "warn";
+                    rec.text = "SKSE-Bridge skips it: it's in the " + W2U(folder) + " folder but not in the plugins= list in LegacyHost.ini.";
+                } else if (cfg.dryRun) {
+                    rec.status = "warn";
+                    rec.text = "SKSE-Bridge only inspects it: LegacyHost.ini has dry_run=1, so it isn't loaded.";
+                } else {
+                    const BridgeHosted* h = lastLog.found ? lastLog.Find(name) : nullptr;
+                    rec.text = BridgeHostedText(h, skseStatus, skseText, true);
+                    rec.status = h ? h->status : "ok";
+                }
+                if (!skseStatus.empty() && files.count(low)) {
+                    rec.text += " A copy is also in SKSE\\Plugins itself, where SKSE handles it separately: if SKSE loads that copy too, "
+                                "the plugin runs twice.";
+                    if (rec.status == "ok") rec.status = "warn";
+                }
+                r.dlls.push_back(std::move(rec));
+            }
+
+            // DLLs SKSE refuses for the game version: SKSE-Bridge exists for exactly these.
+            if (bridgeOk)
+                for (auto& d : r.dlls)
+                    if (d.status == "bad" && d.dll.find('\\') == std::string::npos &&
+                        (d.text.find("must be recompiled for new address library") != std::string::npos ||
+                         d.text.find("incompatible with current version of the game") != std::string::npos))
+                        d.text += " SKSE-Bridge is installed: moving this DLL into SKSE\\Plugins\\" + W2U(folder) +
+                                  " lets SKSE-Bridge try to host it (check SKSE-Bridge.log after a launch).";
+        }
+
         int Rank(const std::string& s)
         {
             if (s == "bad") return 0;
@@ -394,13 +484,15 @@ namespace hm
             }
         }
 
-        // ---- the files the game will see
-        std::map<std::wstring, VFile> files;
-        AddLayer(files, gameDir + L"\\Data", "Game Data folder");
+        // ---- the files the game will see (Data folder, then MO2 mods low to high priority, then Overwrite)
+        std::vector<std::pair<std::wstring, std::string>> layers;
+        layers.push_back({ gameDir + L"\\Data", "Game Data folder" });
         if (haveMo2) {
-            for (auto& mod : EnabledModsLowToHigh(mo2, r.notes)) AddLayer(files, mo2.modsDir + L"\\" + mod, "MO2 mod: " + W2U(mod));
-            AddLayer(files, mo2.overwriteDir, "MO2 Overwrite");
+            for (auto& mod : EnabledModsLowToHigh(mo2, r.notes)) layers.push_back({ mo2.modsDir + L"\\" + mod, "MO2 mod: " + W2U(mod) });
+            layers.push_back({ mo2.overwriteDir, "MO2 Overwrite" });
         }
+        std::map<std::wstring, VFile> files;
+        for (auto& [root, source] : layers) AddLayer(files, root, source);
 
         // ---- Address Library for this game version
         {
@@ -424,6 +516,8 @@ namespace hm
             if (low.size() < 4 || low.compare(low.size() - 4, 4, L".dll") != 0) continue;
             r.dlls.push_back(CheckOne(FileNameOf(f.path), f, env));
         }
+        CheckBridge(layers, files, env, r);
+
         std::stable_sort(r.dlls.begin(), r.dlls.end(), [](const DllCheckRec& a, const DllCheckRec& b) {
             if (Rank(a.status) != Rank(b.status)) return Rank(a.status) < Rank(b.status);
             return LowerA(a.dll) < LowerA(b.dll);

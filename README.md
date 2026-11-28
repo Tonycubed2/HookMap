@@ -26,6 +26,13 @@ Run `HookMap.exe` while Skyrim is closed (or run `HookMap.exe --check-dlls`). Ho
 
 It also shows which mods ship the same DLL and which copy wins. Without MO2 it checks the game's Data folder; use `--game "<Skyrim folder>"` or `--mo2 "<MO2 folder>"` if detection picks the wrong one.
 
+### SKSE-Bridge (legacy plugin host)
+
+[SKSE-Bridge](https://www.nexusmods.com/skyrimspecialedition/mods/198900) loads old SKSE plugins that SKSE itself refuses on Skyrim 1.7: you put them in `Data\SKSE\Plugins\Legacy`, SKSE loads `SKSE-Bridge.dll`, and SKSE-Bridge loads those DLLs and translates their Address Library IDs. HookMap knows this:
+
+- Running game: DLLs loaded from the Legacy folder are marked **via SKSE-Bridge** instead of "version mismatch", and one finding lists every DLL SKSE-Bridge hosted this session with its result from `SKSE-Bridge.log`: loaded (IDs translated or not), failed, skipped, game-code patches SKSE-Bridge refused, classes whose game vtable changed in 1.7.99.
+- Plugin check (game closed): DLLs in the Legacy folder are listed as `Legacy\<name>` with the last run's result from `SKSE-Bridge.log`, and are flagged when nothing will load them (SKSE-Bridge missing, not in `plugins=` in `LegacyHost.ini`, `dry_run=1`) or when a second copy sits in `SKSE\Plugins` too. DLLs SKSE refuses for the Address Library format get a hint to move them into the Legacy folder.
+
 Compare two scans:
 
 ```
@@ -63,7 +70,7 @@ DLLs that patch heavily by design (SKSE, Engine Fixes, overlays…). Findings th
 - An "overwrote" or "overlap" verdict needs site-specific evidence: the earlier hook's trampoline, holding that site's original bytes and jumping back to it, stored by that DLL but no longer reached. A DLL that merely holds the original function's address is listed as a reference, never as a victim.
 - Decodes the instructions each code patch touches, as they are in the file and as they are now (Zydis), and shows each patch's address, length and destination.
 - Labels every finding by kind: overwritten hook, overlapping patches, chained hook, nearby patches (compatibility unverified), same function, and so on. Nearby patches and exception-API imports are informational, not conflicts.
-- Reads each SKSE plugin's version data and judges it with the same rules SKSE 2.3.1 uses, the PE headers (Rich header, imports, debug info) and `skse64.log`.
+- Reads each SKSE plugin's version data and judges it with the same rules SKSE 2.3.1 uses, the PE headers (Rich header, imports, debug info), `skse64.log` and, when SKSE-Bridge is installed, `LegacyHost.ini` and `SKSE-Bridge.log`.
 - Names locations via Address Library IDs (SE `.bin`, AE `.bin` or VR `.csv`, matching the running game) and, if `CommonLibSSEPath_NG` is set, names harvested from CommonLibSSE-NG sources.
 
 ## Building

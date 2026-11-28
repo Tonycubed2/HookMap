@@ -446,7 +446,7 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .chip.ok{background:var(--okBg);color:var(--ok)}.chip.exp{background:var(--infoBg);color:var(--mute);font-weight:500}
 .cf{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--line);border-radius:8px;padding:10px 14px;margin:8px 0}
 .cf.hi{border-left-color:var(--hi)}.cf.med{border-left-color:var(--med)}.cf.low{border-left-color:var(--low)}
-.cf .t{font-weight:600}.cf .d{color:var(--mute);margin-top:4px}.cf .r{margin-top:6px;font-size:13px}
+.cf .t{font-weight:600}.cf .d{color:var(--mute);margin-top:4px;white-space:pre-line}.cf .r{margin-top:6px;font-size:13px}
 .cf .r a.p{font-family:var(--mono);font-size:12px;margin-right:6px}
 body.hideexp .exp-row{display:none}
 .tw{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px}
@@ -509,6 +509,10 @@ td.len{font-family:var(--mono);font-size:12.5px;white-space:nowrap}
 
         std::string CompatChip(const ModuleRec& m)
         {
+            if (m.compat.rfind("Hosted by SKSE-Bridge", 0) == 0) {
+                const char* cls = m.compatStatus == "bad" ? "hi" : m.compatStatus == "warn" ? "med" : "ok";
+                return std::string("<span class=\"chip ") + cls + "\">via SKSE-Bridge</span>";
+            }
             if (m.compatStatus == "ok") return "<span class=\"chip ok\">compatible</span>";
             if (m.compatStatus == "bad") return "<span class=\"chip hi\">version mismatch</span>";
             if (m.compatStatus == "warn") return "<span class=\"chip med\">check</span>";
@@ -529,6 +533,7 @@ td.len{font-family:var(--mono);font-size:12.5px;white-space:nowrap}
             if (c == "veh") return "exception-API import";
             if (c == "compat") return "version mismatch";
             if (c == "skse-log") return "SKSE log";
+            if (c == "bridge") return "SKSE-Bridge";
             if (c == "orphan") return "orphaned stub";
             if (c == "scan") return "scan note";
             if (c == "unattributed") return "unattributed patches";

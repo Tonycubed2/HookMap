@@ -1,0 +1,5 @@
+New: SKSE-Bridge support. DLLs that SKSE-Bridge hosts from Data\SKSE\Plugins\Legacy are no longer reported as "won't load" / "version mismatch".
+Running game: those DLLs show "via SKSE-Bridge", and one finding lists every DLL SKSE-Bridge hosted this session with its result from SKSE-Bridge.log: loaded (Address Library IDs translated or not), SKSEPlugin_Load failed or crashed, skipped, game-code patches SKSE-Bridge refused, and classes whose game vtable changed in 1.7.99.
+Plugin check (game closed): DLLs in the Legacy folder are listed as Legacy\<name>, with the last run's result from SKSE-Bridge.log. Flags Legacy DLLs nothing will load (SKSE-Bridge missing, not in plugins= in LegacyHost.ini, dry_run=1) and Legacy DLLs that also have a copy in SKSE\Plugins.
+Reads LegacyHost.ini (legacy_dir, plugins, dry_run) from the copy MO2 gives the game.
+DLLs SKSE refuses for the old Address Library format get a hint to move them into the Legacy folder when SKSE-Bridge is installed.
