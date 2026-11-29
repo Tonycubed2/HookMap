@@ -405,7 +405,8 @@ namespace hm
                 for (auto& d : r.dlls)
                     if (d.status == "bad" && d.dll.find('\\') == std::string::npos &&
                         (d.text.find("must be recompiled for new address library") != std::string::npos ||
-                         d.text.find("incompatible with current version of the game") != std::string::npos))
+                         d.text.find("incompatible with current version of the game") != std::string::npos ||
+                         d.text.find("without the new-format flag that Skyrim 1.7.99 needs") != std::string::npos))
                         d.text += " SKSE-Bridge is installed: moving this DLL into SKSE\\Plugins\\" + W2U(folder) +
                                   " lets SKSE-Bridge try to host it (check SKSE-Bridge.log after a launch).";
         }

@@ -221,6 +221,7 @@ namespace hm
         bool independent = (vd.versionIndependence & (kVI_AddressLibraryPostAE | kVI_Signatures)) != 0;
         bool needsRecompile = false;
         bool readsOldFormat = false;
+        bool oldReaderAfterCutoff = false;  // SKSE loads it, but its Address Library code predates 1.7
         if (vd.versionIndependence & kVI_AddressLibraryPostAE) {
             if (env.addrLib == 0) {
                 v.status = "bad";
@@ -238,6 +239,12 @@ namespace hm
                 } else if (env.runtime >= PackVersion(1, 7, 99, 0)) {
                     readsOldFormat = true;
                 }
+            } else if (!(vd.versionIndependenceEx & kVIEx_AddressLibraryV5) && env.runtime >= PackVersion(1, 7, 99, 0)) {
+                // SKSE only refuses old-format DLLs linked before 2025-05-26; later ones load, but without the
+                // new-format flag their Address Library code still predates 1.7. Example: CommonLibSSE-NG 4.1.1
+                // (alandtse, Jan 2026) treats game version 1.7.x as SE (Module::load_version only knows minor 4 and 6),
+                // opens Data/SKSE/Plugins/version-1-7-104-0.bin, and fails with "failed to open address library file".
+                oldReaderAfterCutoff = true;
             }
         }
 
@@ -272,6 +279,16 @@ namespace hm
             v.status = "bad";
             v.text = "SKSE won't load it (\"requires newer script extender\"): it needs SKSE " + SkseText(vd.seVersionRequired) +
                      " and you have " + SkseText(env.skse) + ".";
+            return v;
+        }
+
+        if (oldReaderAfterCutoff && !listed) {
+            v.status = "bad";
+            v.text = "SKSE loads it, but it fails when it starts: it uses Address Library without the new-format flag that "
+                     "Skyrim 1.7.99 needs (built " + DateUtc(d.buildTime) + " with a CommonLib that predates 1.7), so it looks "
+                     "for the old Address Library file or format. skse64.log then shows an Address Library error from the plugin, "
+                     "for example \"failed to open address library file\" or \"Unsupported address library format\". It needs an "
+                     "update from the mod author built for 1.7.";
             return v;
         }
 

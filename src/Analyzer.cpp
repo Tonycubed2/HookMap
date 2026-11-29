@@ -769,7 +769,8 @@ namespace hm
                         r.compat = v.text + (v.builtFor.empty() ? "" : " Built for: " + v.builtFor + ".");
                         r.compatStatus = v.status;
                         // It is in memory, so something loaded it anyway.
-                        if (v.status == "bad") r.compat += " (It is loaded now anyway; another DLL may have loaded it directly.)";
+                        if (v.status == "bad" && v.text.rfind("SKSE won't load it", 0) == 0)
+                            r.compat += " (It is loaded now anyway; another DLL may have loaded it directly.)";
                     }
                 }
             }

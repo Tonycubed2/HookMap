@@ -1,0 +1,3 @@
+Fix: the plugin check said "will load" for Address Library DLLs that SKSE loads on Skyrim 1.7.99+ but that fail when they start (reported with Animation Ledge Block NG 0.3.1: "Failed to open REL/Id.h (223)" in skse64.log).
+Cause: SKSE only refuses old-format Address Library DLLs linked before 26 May 2025. DLLs built later without the new-format flag still use a CommonLib that predates 1.7. For example CommonLibSSE-NG 4.1.1 treats 1.7.x as SE, looks for version-1-7-104-0.bin and stops with "failed to open address library file".
+HookMap now marks these "won't load" with the reason, in the plugin check and in the running-game scan. With SKSE-Bridge installed, it suggests moving the DLL into SKSE\Plugins\Legacy.
