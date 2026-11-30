@@ -21,9 +21,9 @@ Run `HookMap.exe` while Skyrim is closed (or run `HookMap.exe --check-dlls`). Ho
 - version data present and valid (an SE 1.5.97-only DLL on AE, an AE-only DLL on SE)
 - the Address Library file for your game version is installed
 - the Skyrim 1.7 Address Library rule: SKSE 2.3.1 refuses Address Library DLLs built before 26 May 2025 without the new-format flag ("must be recompiled for new address library")
-- Address Library DLLs without the new-format flag on Skyrim 1.7.99+ that SKSE still loads (built after 26 May 2025): their CommonLib predates 1.7, so they fail when they start
 - the post-1.6.629 layout flag, the game versions the DLL lists, and the SKSE version it needs
 - SKSE itself is installed for your exact game version (Steam or GOG)
+- what `skse64.log` from your last launch says: a plugin SKSE refused, one that never finished loading, or one that logged an error while it started (for example "Failed to open REL/Id.h (223)"). Only used when the log is from the same game version and the DLL hasn't changed since.
 
 It also shows which mods ship the same DLL and which copy wins. Without MO2 it checks the game's Data folder; use `--game "<Skyrim folder>"` or `--mo2 "<MO2 folder>"` if detection picks the wrong one.
 

@@ -1975,6 +1975,26 @@ namespace hm
                 loaded.insert(ln);
                 if (auto it = status.find(ln); it != status.end()) m.rec.skseLog = it->second;
             }
+            // Errors a loaded plugin logged while it started (it passed SKSE's checks but may not work)
+            SkseLogData parsed = ReadSkseLogFile(best);
+            for (auto& m : mods_) {
+                if (m.windows || m.game) continue;
+                const SkseLogEntry* e = parsed.Find(W2U(m.e.name), m.rec.pluginName);
+                if (!e || e->problems.empty() || e->Failed()) continue;
+                std::string probs;
+                for (auto& p : e->problems) probs += (probs.empty() ? "" : " | ") + p;
+                m.rec.skseLog += (m.rec.skseLog.empty() ? "" : "; ") + std::string("logged while starting: ") + probs;
+                ConflictRec c;
+                c.severity = kMedium;
+                c.category = "skse-log";
+                c.title = W2U(m.e.name) + " logged an error while SKSE loaded it";
+                c.detail = (vr_ ? "sksevr.log: " : "skse64.log: ") + probs + (e->result.empty() ? " (no load result followed)" : " (SKSE then reported: " + e->result + ")") +
+                           ". The DLL is in memory, but the part of it that failed may not work.";
+                c.modules = { W2U(m.e.name) };
+                c.key = "skse-log-err|" + LowerA(W2U(m.e.name));
+                rep_.conflicts.push_back(std::move(c));
+            }
+
             for (auto& [name, st] : status) {
                 if (st == "loaded correctly" || loaded.count(name)) continue;
                 ConflictRec c;

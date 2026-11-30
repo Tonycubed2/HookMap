@@ -322,6 +322,50 @@ namespace hm
             return rec;
         }
 
+        // ------------------------------------------------------------ skse64.log from the last run
+        // HookMap's verdict is a prediction from SKSE's load rules. skse64.log is what actually happened last time:
+        // a plugin can pass every rule and still fail inside SKSEPlugin_Load (for example its CommonLib can't use
+        // this game's Address Library), and SKSE only shows that in the log.
+        void ApplySkseLog(const SkseEnv& env, DllCheckReport& r)
+        {
+            SkseLogData log = ReadSkseLogFile(SkseLogPath(env.vr));
+            const char* logName = env.vr ? "sksevr.log" : "skse64.log";
+            if (!log.found) {
+                r.notes.push_back(std::string(logName) + " wasn't found, so there are no results from a previous launch.");
+                return;
+            }
+            const std::string when = FileTimeToLocalString(log.written);
+            if (log.runtime && env.runtime && (log.runtime & ~0xFu) != (env.runtime & ~0xFu)) {
+                r.notes.push_back(std::string(logName) + " (" + when + ") is from game version " + RuntimeText(log.runtime) +
+                                  ", not " + RuntimeText(env.runtime) + ", so its load results were not used.");
+                return;
+            }
+            r.notes.push_back(std::string("\"Last run\" results come from ") + logName + " (" + when + ", SKSE " +
+                              (log.skseVersion.empty() ? std::string("?") : log.skseVersion) + ").");
+            for (auto& d : r.dlls) {
+                if (d.status.empty()) continue;
+                const SkseLogEntry* e = log.Find(d.dll, d.pluginName);
+                if (!e) continue;
+                if (auto t = FileWriteTime(U2W(d.path)); t && CompareFileTime(&*t, &log.written) > 0) continue;  // changed since
+                std::string probs;
+                for (auto& p : e->problems) probs += (probs.empty() ? "" : " | ") + p;
+                if (e->Failed()) {
+                    d.status = "bad";
+                    d.text += " Last run, " + std::string(logName) + ": " + e->result + (probs.empty() ? "" : " (" + probs + ")") + ".";
+                } else if (e->result.empty()) {
+                    d.status = "bad";
+                    d.text += " Last run, " + std::string(logName) + ": SKSE started loading it but logged no result" +
+                              (probs.empty() ? std::string(".") : ": " + probs + ".") + " The plugin likely stopped inside its own start-up.";
+                } else if (!probs.empty()) {
+                    if (d.status == "ok") d.status = "warn";
+                    d.text += " Last run, " + std::string(logName) + ": SKSE loaded it, but this was logged while it started: " + probs + ".";
+                } else if (d.status == "bad") {
+                    d.status = "warn";
+                    d.text += " However, " + std::string(logName) + " from the last run says it loaded correctly.";
+                }
+            }
+        }
+
         // ------------------------------------------------------------ SKSE-Bridge (legacy plugin host)
         // SKSE doesn't scan sub-folders of SKSE\Plugins. SKSE-Bridge.dll (an ordinary SKSE plugin) loads every DLL in
         // Data\SKSE\Plugins\Legacy\ itself (LegacyHost.ini [General] legacy_dir / plugins / dry_run) and translates its
@@ -405,8 +449,7 @@ namespace hm
                 for (auto& d : r.dlls)
                     if (d.status == "bad" && d.dll.find('\\') == std::string::npos &&
                         (d.text.find("must be recompiled for new address library") != std::string::npos ||
-                         d.text.find("incompatible with current version of the game") != std::string::npos ||
-                         d.text.find("without the new-format flag that Skyrim 1.7.99 needs") != std::string::npos))
+                         d.text.find("incompatible with current version of the game") != std::string::npos))
                         d.text += " SKSE-Bridge is installed: moving this DLL into SKSE\\Plugins\\" + W2U(folder) +
                                   " lets SKSE-Bridge try to host it (check SKSE-Bridge.log after a launch).";
         }
@@ -517,6 +560,7 @@ namespace hm
             if (low.size() < 4 || low.compare(low.size() - 4, 4, L".dll") != 0) continue;
             r.dlls.push_back(CheckOne(FileNameOf(f.path), f, env));
         }
+        ApplySkseLog(env, r);
         CheckBridge(layers, files, env, r);
 
         std::stable_sort(r.dlls.begin(), r.dlls.end(), [](const DllCheckRec& a, const DllCheckRec& b) {

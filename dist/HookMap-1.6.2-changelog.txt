@@ -1,0 +1,3 @@
+Fix: 1.6.1 marked many working 1.7 DLLs as "won't load" (for example Bug Fixes SSE, Crash Logger, CRDW 1.7.104). Its new rule assumed every Address Library DLL without the new-format flag fails on 1.7, and that was wrong: many CommonLib builds that support 1.7.104 don't set that flag. The rule is removed.
+New: the plugin check now reads skse64.log from your last launch and adds what actually happened to each DLL: refused by SKSE, never finished loading, or logged an error while starting (like Animation Ledge Block NG's "Failed to open REL/Id.h (223)"). Only used when the log is from the same game version and the DLL hasn't changed since.
+Running-game scan: a loaded DLL that logged an error while SKSE loaded it is now listed as a finding.

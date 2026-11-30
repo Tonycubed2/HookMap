@@ -83,4 +83,33 @@ namespace hm
     // Mirrors SKSE's own load decision (PluginManager::CheckPluginCompatibility in SKSE 2.3.1,
     // SKSEPlugin_Query handshake for SE 1.5.97 and VR).
     SkseVerdict JudgeSksePlugin(const SkseDll& d, const SkseEnv& env);
+
+    // What skse64.log says happened to one plugin. SKSE writes, per plugin:
+    //   loading plugin "<name>"
+    //   ...anything the plugin or SKSE logs while SKSEPlugin_Load runs...
+    //   plugin <file>.dll (<ver> <name> <ver>) loaded correctly (handle N)   | reported as incompatible ... | disabled, ...
+    struct SkseLogEntry
+    {
+        std::string file, name;               // AnimationLedgeBlockNG.dll, AnimationLedgeBlockNG
+        std::string result;                   // "loaded correctly", "reported as incompatible during load", "disabled, ...",
+                                              // "couldn't load ...", "" (no result line: the load never finished)
+        std::vector<std::string> problems;    // lines with fail/error/exception/unsupported/... logged during its load
+        bool Failed() const { return !result.empty() && result != "loaded correctly"; }
+    };
+
+    struct SkseLogData
+    {
+        bool         found = false;
+        std::wstring path;
+        FILETIME     written{};
+        uint32_t     runtime = 0;             // packed game version from the first line (01064920 = 1.6.1170)
+        std::string  skseVersion;             // 2.2.6
+        std::vector<SkseLogEntry> entries;
+        // By DLL file name, else by plugin name (SKSEPlugin_Version name or file stem).
+        const SkseLogEntry* Find(const std::string& file, const std::string& pluginName) const;
+    };
+
+    // The newest skse64.log (Steam or GOG folder) or sksevr.log.
+    std::wstring SkseLogPath(bool vr);
+    SkseLogData ReadSkseLogFile(const std::wstring& path);
 }

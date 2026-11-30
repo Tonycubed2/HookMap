@@ -221,7 +221,6 @@ namespace hm
         bool independent = (vd.versionIndependence & (kVI_AddressLibraryPostAE | kVI_Signatures)) != 0;
         bool needsRecompile = false;
         bool readsOldFormat = false;
-        bool oldReaderAfterCutoff = false;  // SKSE loads it, but its Address Library code predates 1.7
         if (vd.versionIndependence & kVI_AddressLibraryPostAE) {
             if (env.addrLib == 0) {
                 v.status = "bad";
@@ -239,12 +238,6 @@ namespace hm
                 } else if (env.runtime >= PackVersion(1, 7, 99, 0)) {
                     readsOldFormat = true;
                 }
-            } else if (!(vd.versionIndependenceEx & kVIEx_AddressLibraryV5) && env.runtime >= PackVersion(1, 7, 99, 0)) {
-                // SKSE only refuses old-format DLLs linked before 2025-05-26; later ones load, but without the
-                // new-format flag their Address Library code still predates 1.7. Example: CommonLibSSE-NG 4.1.1
-                // (alandtse, Jan 2026) treats game version 1.7.x as SE (Module::load_version only knows minor 4 and 6),
-                // opens Data/SKSE/Plugins/version-1-7-104-0.bin, and fails with "failed to open address library file".
-                oldReaderAfterCutoff = true;
             }
         }
 
@@ -282,16 +275,6 @@ namespace hm
             return v;
         }
 
-        if (oldReaderAfterCutoff && !listed) {
-            v.status = "bad";
-            v.text = "SKSE loads it, but it fails when it starts: it uses Address Library without the new-format flag that "
-                     "Skyrim 1.7.99 needs (built " + DateUtc(d.buildTime) + " with a CommonLib that predates 1.7), so it looks "
-                     "for the old Address Library file or format. skse64.log then shows an Address Library error from the plugin, "
-                     "for example \"failed to open address library file\" or \"Unsupported address library format\". It needs an "
-                     "update from the mod author built for 1.7.";
-            return v;
-        }
-
         if (readsOldFormat && !listed) {
             v.status = "bad";
             v.text = "SKSE 2.3.0 loads it, but it was built " + DateUtc(d.buildTime) + " for the old Address Library format, "
@@ -307,5 +290,124 @@ namespace hm
                      std::string(env.addrLib == 1 ? " (" + env.addrLibName + " is installed)." : ".");
         else v.text = "SKSE will load it: finds game code by signature scanning.";
         return v;
+    }
+
+    // ------------------------------------------------------------ skse64.log
+
+    std::wstring SkseLogPath(bool vr)
+    {
+        std::wstring docs = DocumentsDir() + L"\\My Games\\";
+        if (vr) return docs + L"Skyrim VR\\SKSE\\sksevr.log";
+        std::wstring best;
+        FILETIME bestT{};
+        for (auto sub : { L"Skyrim Special Edition", L"Skyrim Special Edition GOG" }) {
+            std::wstring p = docs + sub + L"\\SKSE\\skse64.log";
+            if (auto t = FileWriteTime(p))
+                if (best.empty() || CompareFileTime(&*t, &bestT) > 0) best = p, bestT = *t;
+        }
+        return best.empty() ? docs + L"Skyrim Special Edition\\SKSE\\skse64.log" : best;
+    }
+
+    const SkseLogEntry* SkseLogData::Find(const std::string& file, const std::string& pluginName) const
+    {
+        std::string f = LowerA(file), n = LowerA(pluginName);
+        std::string stem = f.size() > 4 ? f.substr(0, f.size() - 4) : f;
+        const SkseLogEntry* byName = nullptr;
+        for (auto& e : entries) {
+            if (!e.file.empty() && LowerA(e.file) == f) return &e;
+            std::string en = LowerA(e.name);
+            if (!byName && e.file.empty() && (en == n || en == stem)) byName = &e;
+        }
+        return byName;
+    }
+
+    SkseLogData ReadSkseLogFile(const std::wstring& path)
+    {
+        SkseLogData d;
+        d.path = path;
+        std::string text;
+        if (path.empty() || !ReadFileText(path, text)) return d;
+        d.found = true;
+        if (auto t = FileWriteTime(path)) d.written = *t;
+
+        static const char* kBad[] = { "fail", "error", "exception", "unsupported", "unable", "couldn't", "could not", "cannot",
+                                      "can't", "missing", "not found", "incompatible", "mismatch", "abort" };
+        SkseLogEntry* cur = nullptr;
+        auto close = [&](const std::string& file, const std::string& result) {
+            if (!cur) {
+                d.entries.push_back({});
+                cur = &d.entries.back();
+            }
+            cur->file = file;
+            cur->result = result;
+            cur = nullptr;
+        };
+
+        size_t pos = 0;
+        bool first = true;
+        while (pos < text.size()) {
+            size_t nl = text.find('\n', pos);
+            std::string line = Trim(text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos));
+            pos = nl == std::string::npos ? text.size() : nl + 1;
+            if (line.empty()) continue;
+            std::string low = LowerA(line);
+
+            if (first) {
+                first = false;
+                // SKSE64 runtime: initialize (version = 2.2.6 01064920 01DD809C0FC66ED9, ...)
+                size_t v = low.find("version = ");
+                if (v != std::string::npos) {
+                    char ver[32]{};
+                    unsigned rt = 0;
+                    if (sscanf(line.c_str() + v + 10, "%31s %x", ver, &rt) == 2) {
+                        d.skseVersion = ver;
+                        d.runtime = rt;
+                    }
+                }
+                continue;
+            }
+            if (low.rfind("checking plugin ", 0) == 0) continue;
+            if (low.rfind("loading plugin \"", 0) == 0) {
+                if (cur) cur = nullptr;  // previous load never finished
+                d.entries.push_back({});
+                cur = &d.entries.back();
+                std::string n = line.substr(16);
+                if (!n.empty() && n.back() == '"') n.pop_back();
+                cur->name = n;
+                continue;
+            }
+            // plugin X.dll (...) loaded correctly / reported as incompatible / disabled, ...;  couldn't load plugin X.dll
+            size_t dll = low.find(".dll");
+            bool resultLine = dll != std::string::npos && (low.rfind("plugin ", 0) == 0 || low.rfind("couldn't load plugin", 0) == 0);
+            if (resultLine) {
+                size_t start = low.rfind("couldn't load plugin", 0) == 0 ? 21 : 7;
+                std::string file = line.substr(start, dll + 4 - start);
+                if (size_t s = file.find_last_of("\\/"); s != std::string::npos) file = file.substr(s + 1);
+                std::string result;
+                if (low.find("loaded correctly") != std::string::npos) result = "loaded correctly";
+                else if (low.find("reported as incompatible") != std::string::npos) result = "reported as incompatible during load";
+                else if (size_t ds = low.find("disabled"); ds != std::string::npos) result = line.substr(ds);
+                else if (start == 21) result = "couldn't load" + line.substr(dll + 4);
+                else continue;  // "plugin X.dll ..." info line
+                if (cur && start == 21) cur = nullptr;
+                if (!cur) {
+                    // result for a plugin with no open "loading plugin" block (refused before loading)
+                    d.entries.push_back({});
+                    cur = &d.entries.back();
+                }
+                close(file, result);
+                continue;
+            }
+            if (!cur) continue;
+            if (low.rfind("registering plugin listener", 0) == 0 || low.find("bytes from") != std::string::npos ||
+                low.rfind("dispatch", 0) == 0 || low.rfind("sending message", 0) == 0)
+                continue;
+            for (auto k : kBad)
+                if (low.find(k) != std::string::npos) {
+                    if (cur->problems.size() < 5) cur->problems.push_back(line);
+                    break;
+                }
+        }
+        return d;
     }
 }
