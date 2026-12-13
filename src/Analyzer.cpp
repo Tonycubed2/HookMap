@@ -1814,6 +1814,12 @@ namespace hm
                     if (x == pi.owner) heldByPath = true;
                     for (auto& c : pr.chain)
                         if (c == W2U(mods_[x].e.name)) heldByPath = true;
+                    // The current hook's DLL stores a pointer into this DLL's code (directly or through a relay): it
+                    // hooked on top of this DLL's jump and kept that jump's target to call on into it.
+                    if (sameSite && pi.owner >= 0 && x != pi.owner) {
+                        const auto& calls = Neighbors(pi.owner);
+                        if (std::binary_search(calls.begin(), calls.end(), x)) heldByPath = true;
+                    }
                 }
                 if (local || heldByPath) {
                     if (sameSite && pr.chainStatus.rfind("no call-through found", 0) == 0) {
